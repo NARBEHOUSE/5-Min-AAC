@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AAC Eye & Mouth Control</title>
+  <style>
+    body {
+      margin: 0;
+      background: #111;
+      color: #fff;
+      font-family: Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #video {
+      display: block;        /* make visible */
+      width: 320px;          /* adjust size */
+      height: auto;
+      border: 3px solid #5bb0ff;
+      border-radius: 10px;
+      margin-top: 15px;
+    }
+    #phrases {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 15px;
+      max-width: 600px;
+      margin-top: 20px;
+    }
+    .phrase {
+      background: #333;
+      color: #fff;
+      font-size: 1.4rem;
+      padding: 20px;
+      border-radius: 12px;
+      text-align: center;
+      border: 4px solid transparent;
+      transition: all 0.3s ease;
+    }
+    .highlight {
+      background: #5bb0ff;
+      border-color: #ff5c00;
+      transform: scale(1.1);
+    }
+    #status {
+      margin-top: 15px;
+      font-size: 1.2rem;
+      color: #5bb0ff;
+    }
+  </style>
+</head>
+<body>
+  <h2>AAC Eye & Mouth Control</h2>
+  <video id="video" autoplay playsinline></video>
+  <div id="phrases"></div>
+  <div id="status">Initializing camera…</div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script>
+    const phrases = [
+      "I need help", "I'm thirsty", "I'm hungry", "Yes", "No",
+      "I'm tired", "I need the bathroom", "I'm in pain",
+      "I'm okay", "I love you", "Call someone", "Thank you"
+    ];
+
+    const phrasesContainer = document.getElementById('phrases');
+    const status = document.getElementById('status');
+    let currentIndex = 0;
+    let scanning = false;
+    let scanInterval = null;
+    let tts = window.speechSynthesis;
+
+    // Populate phrases
+    phrases.forEach((p, i) => {
+      const div = document.createElement('div');
+      div.className = 'phrase';
+      div.id = 'phrase-' + i;
+      div.textContent = p;
+      phrasesContainer.appendChild(div);
+    });
+
+    function highlightPhrase(index) {
+      document.querySelectorAll('.phrase').forEach((el, i) => {
+        el.classList.toggle('highlight', i === index);
+      });
+    }
+
+    function startScanning() {
+      if (scanning) return;
+      scanning = true;
+      status.textContent = "Scanning phrases…";
+      highlightPhrase(currentIndex);
+
+      scanInterval = setInterval(() => {
+        currentIndex = (currentIndex + 1) % phrases.length;
+        highlightPhrase(currentIndex);
+      }, 2000);
+    }
+
+    function stopScanning() {
+      if (!scanning) return;
+      scanning = false;
+      status.textContent = "Scanning paused";
+      clearInterval(scanInterval);
+    }
+
+    function speak(text) {
+      if (!text) return;
+      if (tts.speaking) tts.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'en-US';
+      tts.speak(utterance);
+    }
+
+    // Mediapipe setup
+    const videoElement = document.getElementById('video');
+    const faceMesh = new FaceMesh({
+      locateFile: (file) =>
+        `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+    });
+    faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    let mouthOpenStart = null;
+    let eyesClosedStart = null;
+    const MOUTH_OPEN_THRESHOLD = 0.05;
+    const EYES_CLOSED_THRESHOLD = 0.01;
+    const MOUTH_HOLD_TIME = 2.0;
+    const EYES_HOLD_TIME = 1.0;
+
+    function distance(a, b) {
+      return Math.sqrt(
+        Math.pow(a.x - b.x, 2) +
+        Math.pow(a.y - b.y, 2)
+      );
+    }
+
+    faceMesh.onResults((results) => {
+      if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) return;
+
+      const landmarks = results.multiFaceLandmarks[0];
+      const topLip = landmarks[13];
+      const bottomLip = landmarks[14];
+      const leftEyeTop = landmarks[159];
+      const leftEyeBottom = landmarks[145];
+      const rightEyeTop = landmarks[386];
+      const rightEyeBottom = landmarks[374];
+
+      const mouthOpen = distance(topLip, bottomLip) > MOUTH_OPEN_THRESHOLD;
+      const eyesClosed = (
+        distance(leftEyeTop, leftEyeBottom) < EYES_CLOSED_THRESHOLD &&
+        distance(rightEyeTop, rightEyeBottom) < EYES_CLOSED_THRESHOLD
+      );
+
+      // Mouth control for scanning
+      if (mouthOpen) {
+        if (!mouthOpenStart) mouthOpenStart = Date.now();
+        if (!scanning && Date.now() - mouthOpenStart >= MOUTH_HOLD_TIME * 1000) {
+          startScanning();
+        }
+      } else {
+        mouthOpenStart = null;
+        stopScanning();
+      }
+
+      // Eye control for selecting & TTS
+      if (eyesClosed) {
+        if (!eyesClosedStart) eyesClosedStart = Date.now();
+        if (Date.now() - eyesClosedStart >= EYES_HOLD_TIME * 1000) {
+          speak(phrases[currentIndex]);
+          eyesClosedStart = null; // prevent multiple repeats
+        }
+      } else {
+        eyesClosedStart = null;
+      }
+    });
+
+    const camera = new Camera(videoElement, {
+      onFrame: async () => {
+        await faceMesh.send({ image: videoElement });
+      },
+      width: 640,
+      height: 480
+    });
+    camera.start();
+    status.textContent = "Camera active. Open mouth to scan, close eyes to select.";
+  </script>
+</body>
+</html>
